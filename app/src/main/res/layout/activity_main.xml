@@ -1,82 +1,27 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#171126"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:background="#0E0A1A"
+    android:clickable="true"
+    android:focusable="true">
 
-    <TextView
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="شاہینہ AI"
-        android:textColor="#FFFFFF"
-        android:textSize="22sp"
-        android:textStyle="bold" />
+    <View
+        android:id="@+id/ring"
+        android:layout_width="300dp"
+        android:layout_height="300dp"
+        android:layout_gravity="center"
+        android:background="@drawable/ring"
+        android:backgroundTint="#44A968C6" />
 
-    <ScrollView
-        android:id="@+id/scroll"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_marginTop="8dp"
-        android:layout_weight="1">
-
-        <TextView
-            android:id="@+id/log"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:textColor="#EEEEEE"
-            android:textDirection="anyRtl"
-            android:textIsSelectable="true"
-            android:textSize="16sp" />
-    </ScrollView>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
-        <EditText
-            android:id="@+id/input"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:hint="حکم یا سوال لکھیں..."
-            android:imeOptions="actionSend"
-            android:inputType="text"
-            android:textColor="#FFFFFF"
-            android:textColorHint="#9988AA" />
-
-        <Button
-            android:id="@+id/send"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="بھیجیں" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/micUr"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="🎤 اردو" />
-
-        <Button
-            android:id="@+id/micHi"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="🎤 हिंदी" />
-
-        <Button
-            android:id="@+id/speakToggle"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="🔊" />
-    </LinearLayout>
-</LinearLayout>
+    <ImageView
+        android:id="@+id/avatar"
+        android:layout_width="236dp"
+        android:layout_height="236dp"
+        android:layout_gravity="center"
+        android:background="@drawable/avatar_bg"
+        android:contentDescription="شاہینہ"
+        android:scaleType="centerCrop"
+        android:src="@drawable/avatar" />
+</FrameLayout>
