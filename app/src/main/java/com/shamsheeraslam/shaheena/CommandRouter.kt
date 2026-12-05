@@ -96,6 +96,23 @@ class CommandRouter(private val ctx: Context) {
         return null
     }
 
+    private val numWords = mapOf(
+        "ایک" to 1, "دو" to 2, "تین" to 3, "چار" to 4, "پانچ" to 5, "چھ" to 6, "سات" to 7, "آٹھ" to 8, "نو" to 9, "دس" to 10, "گیارہ" to 11, "بارہ" to 12,
+        "एक" to 1, "दो" to 2, "तीन" to 3, "चार" to 4, "पांच" to 5, "पाँच" to 5, "छह" to 6, "सात" to 7, "आठ" to 8, "नौ" to 9, "दस" to 10, "ग्यारह" to 11, "बारह" to 12,
+        "ek" to 1, "do" to 2, "teen" to 3, "char" to 4, "paanch" to 5, "panch" to 5, "chhe" to 6, "saat" to 7, "aath" to 8, "nau" to 9, "das" to 10, "gyarah" to 11, "barah" to 12
+    )
+
+    private fun prepNumbers(t: String): String {
+        var s = t
+        for ((w, n) in numWords) {
+            s = s.replace(
+                Regex("(?<!\\p{L})" + Regex.escape(w) + "(?=\\s*(?:بجے|منٹ|बजे|मिनट|minute|min|baje))"),
+                n.toString()
+            )
+        }
+        return s
+    }
+
     private fun setTorch(on: Boolean): String {
         return try {
             val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -144,7 +161,7 @@ class CommandRouter(private val ctx: Context) {
 
         // Alarm
         if (has("alarm", "الارم", "अलार्म")) {
-            val tm = parseTime(t)
+            val tm = parseTime(prepNumbers(t))
                 ?: return CmdResult.Done("وقت بھی بتائیں، مثلاً: صبح 6 بجے کا الارم لگاؤ۔")
             launch(
                 Intent(AlarmClock.ACTION_SET_ALARM)
@@ -157,7 +174,7 @@ class CommandRouter(private val ctx: Context) {
 
         // Timer
         if (has("timer", "ٹائمر", "टाइमर")) {
-            val n = Regex("(\\d+)").find(t)?.groupValues?.get(1)?.toIntOrNull()
+            val n = Regex("(\\d+)").find(prepNumbers(t))?.groupValues?.get(1)?.toIntOrNull()
                 ?: return CmdResult.Done("وقت بھی بتائیں، مثلاً: 10 منٹ کا ٹائمر لگاؤ۔")
             val secs = if (has("second", "سیکنڈ", "सेकंड")) n else n * 60
             launch(
