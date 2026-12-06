@@ -1,5 +1,7 @@
 package com.shamsheeraslam.shaheena
 
+import ai.picovoice.porcupine.PorcupineManager
+import ai.picovoice.porcupine.PorcupineManagerCallback
 import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
@@ -26,6 +28,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
@@ -58,6 +61,8 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
     private var paused = false
     private var stopped = false
     private val history = JSONArray()
+    private var pm: PorcupineManager? = null
+    private var usePorcupine = false
 
     private val restartRunnable = Runnable { listen() }
     private val modeTimeout = Runnable { mode = Mode.WAKE; pending = null }
@@ -82,6 +87,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
                 paused = true
                 main.removeCallbacks(restartRunnable)
                 rec?.cancel()
+                stopPorcupine()
                 return START_STICKY
             }
             ACT_RESUME -> {
@@ -111,6 +117,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
             running = true
             router = CommandRouter(this)
             tts = TextToSpeech(this, this)
+            initPorcupine()
             restart(500)
         }
         return START_STICKY
@@ -153,6 +160,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
         stopped = true
         main.removeCallbacksAndMessages(null)
         rec?.destroy()
+        try { pm?.stop(); pm?.delete() } catch (e: Exception) { /* ignore */ }
         tts?.shutdown()
         super.onDestroy()
     }
@@ -165,6 +173,8 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
 
     private fun listen() {
         if (stopped || busy || paused) return
+        if (usePorcupine && mode == Mode.WAKE) { startPorcupine(); return }
+        stopPorcupine()
         // Do not interrupt a movie/YouTube/music: the speech recognizer takes audio focus and would pause it.
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
         if (am.isMusicActive) { restart(3000); return }
@@ -277,6 +287,46 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
         }
     }
 
+    // ---------- optional offline wake-word engine (Picovoice Porcupine) ----------
+    // Used only when the user saved an AccessKey and the app contains assets/hey_shaheena.ppn.
+    private fun initPorcupine() {
+        try {
+            val key = getSharedPreferences("shaheena", MODE_PRIVATE).getString("pv_key", null)
+            if (key.isNullOrBlank()) return
+            val out = File(filesDir, "hey_shaheena.ppn")
+            assets.open("hey_shaheena.ppn").use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+            pm = PorcupineManager.Builder()
+                .setAccessKey(key)
+                .setKeywordPath(out.absolutePath)
+                .setSensitivity(0.7f)
+                .build(applicationContext, PorcupineManagerCallback { main.post { onWake() } })
+            usePorcupine = true
+        } catch (e: Exception) {
+            usePorcupine = false
+        }
+    }
+
+    private fun startPorcupine() {
+        if (stopped || busy || paused) return
+        try {
+            pm?.start()
+        } catch (e: Exception) {
+            usePorcupine = false
+            restart(300)
+        }
+    }
+
+    private fun stopPorcupine() {
+        if (!usePorcupine) return
+        try { pm?.stop() } catch (e: Exception) { /* ignore */ }
+    }
+
+    private fun onWake() {
+        if (paused || busy || stopped) return
+        stopPorcupine()
+        bringToFront(true)
+    }
+
     /** Shows the Shaheena screen on top (needs "display over other apps"). */
     private fun bringToFront(autoListen: Boolean) {
         if (!Settings.canDrawOverlays(this)) {
@@ -304,6 +354,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
     private fun say(text: String) {
         busy = true
         rec?.cancel()
+        stopPorcupine()
         val t = tts
         if (!ttsReady || t == null) { busy = false; restart(300); return }
         t.speak(text.replace(Regex("[*#`_>]"), "").take(1500), TextToSpeech.QUEUE_FLUSH, null, "s" + System.nanoTime())
@@ -312,6 +363,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
     private fun askBackend(text: String) {
         busy = true
         rec?.cancel()
+        stopPorcupine()
         thread {
             val reply = try {
                 val body = JSONObject()
