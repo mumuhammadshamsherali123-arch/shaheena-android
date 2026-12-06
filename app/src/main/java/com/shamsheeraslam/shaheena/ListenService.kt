@@ -6,9 +6,11 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -163,6 +165,9 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
 
     private fun listen() {
         if (stopped || busy || paused) return
+        // Do not interrupt a movie/YouTube/music: the speech recognizer takes audio focus and would pause it.
+        val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        if (am.isMusicActive) { restart(3000); return }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
             != PackageManager.PERMISSION_GRANTED
         ) { stopSelf(); return }
