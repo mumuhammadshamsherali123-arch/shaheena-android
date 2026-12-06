@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -219,8 +220,7 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
                 val hit = list.firstNotNullOfOrNull { afterWake(it) }
                 if (hit == null) { restart(200); return }
                 if (hit.isBlank()) {
-                    enter(Mode.COMMAND)
-                    say("جی؟")
+                    bringToFront(true)
                 } else {
                     execute(hit)
                 }
@@ -258,8 +258,32 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
                 enter(Mode.CONFIRM)
                 say(res.question + " ہاں یا نہیں بولیں۔")
             }
-            is CmdResult.None -> askBackend(cmd)
+            is CmdResult.None -> { bringToFront(false); askBackend(cmd) }
         }
+    }
+
+    /** Shows the Shaheena screen on top (needs "display over other apps"). */
+    private fun bringToFront(autoListen: Boolean) {
+        if (!Settings.canDrawOverlays(this)) {
+            if (autoListen) {
+                enter(Mode.COMMAND)
+                say("جی؟")
+            }
+            return
+        }
+        try {
+            startActivity(
+                Intent(this, MainActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_REORDER_TO_FRONT)
+                    .putExtra("autolisten", autoListen)
+            )
+        } catch (e: Exception) {
+            if (autoListen) {
+                enter(Mode.COMMAND)
+                say("جی؟")
+            }
+        }
+        restart(4000)
     }
 
     private fun say(text: String) {
