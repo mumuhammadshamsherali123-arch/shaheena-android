@@ -60,10 +60,15 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
     private val restartRunnable = Runnable { listen() }
     private val modeTimeout = Runnable { mode = Mode.WAKE; pending = null }
 
-    private val wakeWords = listOf(
-        "شاہینہ", "شاہینا", "شاہینه", "شاہینے", "شاھینہ", "شہینہ", "شاہین",
-        "शाहीना", "शाहिना", "शहीना", "शाहेना", "शाहीन",
-        "shaheena", "shahina", "shahena", "shaheen"
+    // Strict wake names: the short forms (شاہین / शाहीन / shaheen = "falcon", a common word) are NOT used.
+    private val wakeNames = setOf(
+        "شاہینہ", "شاہینا", "شاہینه", "شاہینے", "شاھینہ", "شہینہ",
+        "शाहीना", "शाहिना", "शहीना", "शाहेना",
+        "shaheena", "shahina", "shahena", "shaheenaa"
+    )
+    private val wakePrefixes = setOf(
+        "hey", "hay", "hi", "hello", "ہے", "ہیے", "ہی", "ہیلو", "ہائے", "اے",
+        "हे", "हेय", "हेलो", "हाय", "ऐ", "ए", "ओ"
     )
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -192,16 +197,21 @@ class ListenService : Service(), TextToSpeech.OnInitListener {
         r.startListening(i)
     }
 
+    /**
+     * Returns the words after the wake phrase, or null if the wake phrase was not said.
+     * Accepted: "hey Shaheena ..." (a greeting word right before the name), or the name alone
+     * as the whole utterance. A name inside a normal sentence is ignored.
+     */
     private fun afterWake(text: String): String? {
-        val t = text.lowercase(Locale.ROOT)
-        var best = -1
-        var len = 0
-        for (w in wakeWords) {
-            val i = t.indexOf(w)
-            if (i >= 0 && (best < 0 || i < best)) { best = i; len = w.length }
-        }
-        if (best < 0) return null
-        return t.substring(best + len).trim().trimStart('،', ',', '۔', '.', ' ')
+        val tokens = text.lowercase(Locale.ROOT)
+            .split(Regex("[\\s,،.۔!?]+"))
+            .filter { it.isNotBlank() }
+        val i = tokens.indexOfFirst { it in wakeNames }
+        if (i < 0) return null
+        val prefixOk = i > 0 && tokens[i - 1] in wakePrefixes
+        val aloneOk = tokens.size == 1
+        if (!prefixOk && !aloneOk) return null
+        return tokens.drop(i + 1).joinToString(" ")
     }
 
     private fun enter(m: Mode) {
