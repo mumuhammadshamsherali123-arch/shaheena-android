@@ -86,6 +86,15 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         tts = TextToSpeech(this, this)
         findViewById<View>(R.id.root).setOnClickListener { onTap() }
         findViewById<View>(R.id.root).setOnLongClickListener { toggleHandsFree(); true }
+        if (getSharedPreferences("shaheena", MODE_PRIVATE).getBoolean("handsfree", false) &&
+            !ListenService.running &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        ) {
+            try {
+                ContextCompat.startForegroundService(this, Intent(this, ListenService::class.java))
+                startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_PAUSE))
+            } catch (e: Exception) { /* ignore */ }
+        }
         setState(St.IDLE)
     }
 
@@ -127,10 +136,22 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         super.onDestroy()
     }
 
+    override fun onNewIntent(intent: Intent?) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onResume() {
         super.onResume()
         if (ListenService.running) {
             startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_PAUSE))
+        }
+        val i = intent
+        if (i != null && i.getBooleanExtra("autolisten", false)) {
+            i.removeExtra("autolisten")
+            avatar.postDelayed({
+                if (ttsReady) say("جی؟") { startListening() } else startListening()
+            }, 250)
         }
     }
 
@@ -145,6 +166,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private fun toggleHandsFree() {
         if (ListenService.running) {
             startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_STOP))
+            getSharedPreferences("shaheena", MODE_PRIVATE).edit().putBoolean("handsfree", false).apply()
             say("ہینڈز فری بند کر دیا۔")
             return
         }
@@ -180,6 +202,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
         ContextCompat.startForegroundService(this, Intent(this, ListenService::class.java))
         startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_PAUSE))
+        getSharedPreferences("shaheena", MODE_PRIVATE).edit().putBoolean("handsfree", true).apply()
         say("ہینڈز فری چالو ہو گیا۔ ایپ سے باہر جا کر کہیں: ہے شاہینہ۔")
     }
 
