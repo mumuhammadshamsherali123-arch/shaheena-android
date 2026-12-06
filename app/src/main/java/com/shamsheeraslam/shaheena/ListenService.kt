@@ -1,0 +1,303 @@
+package com.shamsheeraslam.shaheena
+
+import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.speech.RecognitionListener
+import android.speech.RecognizerIntent
+import android.speech.SpeechRecognizer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+import kotlin.concurrent.thread
+
+/**
+ * Hands-free mode: keeps listening in the background and reacts when it hears
+ * "Hey Shaheena" (شاہینہ / शाहीना). Shows a permanent notification while active.
+ */
+class ListenService : Service(), TextToSpeech.OnInitListener {
+
+    companion object {
+        const val CH = "shaheena_listen"
+        const val ACT_STOP = "com.shamsheeraslam.shaheena.STOP"
+        const val ACT_PAUSE = "com.shamsheeraslam.shaheena.PAUSE"
+        const val ACT_RESUME = "com.shamsheeraslam.shaheena.RESUME"
+        @Volatile var running = false
+    }
+
+    private enum class Mode { WAKE, COMMAND, CONFIRM }
+
+    private val main = Handler(Looper.getMainLooper())
+    private var rec: SpeechRecognizer? = null
+    private var tts: TextToSpeech? = null
+    private var ttsReady = false
+    private var router: CommandRouter? = null
+    private var mode = Mode.WAKE
+    private var pending: (() -> String)? = null
+    private var busy = false
+    private var paused = false
+    private var stopped = false
+    private val history = JSONArray()
+
+    private val restartRunnable = Runnable { listen() }
+    private val modeTimeout = Runnable { mode = Mode.WAKE; pending = null }
+
+    private val wakeWords = listOf(
+        "شاہینہ", "شاہینا", "شاہینه", "شاہینے", "شاھینہ", "شہینہ", "شاہین",
+        "शाहीना", "शाहिना", "शहीना", "शाहेना", "शाहीन",
+        "shaheena", "shahina", "shahena", "shaheen"
+    )
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACT_STOP -> { stopSelf(); return START_NOT_STICKY }
+            ACT_PAUSE -> {
+                paused = true
+                main.removeCallbacks(restartRunnable)
+                rec?.cancel()
+                return START_STICKY
+            }
+            ACT_RESUME -> {
+                paused = false
+                restart(300)
+                return START_STICKY
+            }
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= 26) {
+                val nm = getSystemService(NotificationManager::class.java)
+                nm.createNotificationChannel(
+                    NotificationChannel(CH, "شاہینہ ہینڈز فری", NotificationManager.IMPORTANCE_LOW)
+                )
+            }
+            val n = buildNotification()
+            if (Build.VERSION.SDK_INT >= 29) {
+                startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
+            } else {
+                startForeground(1, n)
+            }
+        } catch (e: Exception) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        if (!running) {
+            running = true
+            router = CommandRouter(this)
+            tts = TextToSpeech(this, this)
+            restart(500)
+        }
+        return START_STICKY
+    }
+
+    private fun buildNotification(): Notification {
+        val stop = PendingIntent.getService(
+            this, 0,
+            Intent(this, ListenService::class.java).setAction(ACT_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val open = PendingIntent.getActivity(
+            this, 1, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CH)
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setContentTitle("شاہینہ سن رہی ہے")
+            .setContentText("کہیں: ہے شاہینہ")
+            .setContentIntent(open)
+            .addAction(0, "بند کریں", stop)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onInit(status: Int) {
+        if (status != TextToSpeech.SUCCESS) return
+        val t = tts ?: return
+        t.setLanguage(Locale("ur", "PK"))
+        t.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+            override fun onStart(utteranceId: String?) {}
+            override fun onDone(utteranceId: String?) { main.post { busy = false; restart(300) } }
+            @Deprecated("Deprecated in Java")
+            override fun onError(utteranceId: String?) { main.post { busy = false; restart(300) } }
+        })
+        ttsReady = true
+    }
+
+    override fun onDestroy() {
+        running = false
+        stopped = true
+        main.removeCallbacksAndMessages(null)
+        rec?.destroy()
+        tts?.shutdown()
+        super.onDestroy()
+    }
+
+    // ---------- listening loop ----------
+    private fun restart(delayMs: Long) {
+        main.removeCallbacks(restartRunnable)
+        main.postDelayed(restartRunnable, delayMs)
+    }
+
+    private fun listen() {
+        if (stopped || busy || paused) return
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) { stopSelf(); return }
+        if (!SpeechRecognizer.isRecognitionAvailable(this)) { stopSelf(); return }
+        rec?.destroy()
+        val r = SpeechRecognizer.createSpeechRecognizer(this)
+        rec = r
+        r.setRecognitionListener(object : RecognitionListener {
+            override fun onReadyForSpeech(params: Bundle?) {}
+            override fun onBeginningOfSpeech() {}
+            override fun onRmsChanged(rmsdB: Float) {}
+            override fun onBufferReceived(buffer: ByteArray?) {}
+            override fun onEndOfSpeech() {}
+            override fun onError(error: Int) {
+                if (error == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) { stopSelf(); return }
+                val d = if (error == SpeechRecognizer.ERROR_RECOGNIZER_BUSY || error == SpeechRecognizer.ERROR_CLIENT) 1500L else 300L
+                restart(d)
+            }
+            override fun onResults(results: Bundle?) {
+                val list = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                if (list.isNullOrEmpty() || list.first().isBlank()) { restart(300); return }
+                process(list)
+            }
+            override fun onPartialResults(partialResults: Bundle?) {}
+            override fun onEvent(eventType: Int, params: Bundle?) {}
+        })
+        val i = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "ur-PK")
+            .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
+            .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, packageName)
+        r.startListening(i)
+    }
+
+    private fun afterWake(text: String): String? {
+        val t = text.lowercase(Locale.ROOT)
+        var best = -1
+        var len = 0
+        for (w in wakeWords) {
+            val i = t.indexOf(w)
+            if (i >= 0 && (best < 0 || i < best)) { best = i; len = w.length }
+        }
+        if (best < 0) return null
+        return t.substring(best + len).trim().trimStart('،', ',', '۔', '.', ' ')
+    }
+
+    private fun enter(m: Mode) {
+        mode = m
+        main.removeCallbacks(modeTimeout)
+        if (m != Mode.WAKE) main.postDelayed(modeTimeout, 15000)
+    }
+
+    private fun isNo(s: String) = listOf("نہیں", "منسوخ", "نہ ", "no", "nahi", "cancel", "नहीं", "मत", "रद्द").any { s.contains(it) }
+    private fun isYes(s: String) = listOf("ہاں", "جی", "ٹھیک", "کر دو", "کرو", "yes", "haan", "han", "ok", "हाँ", "हां", "जी", "ठीक", "कर दो").any { s.contains(it) }
+
+    private fun process(list: List<String>) {
+        val text = list.first()
+        when (mode) {
+            Mode.WAKE -> {
+                val hit = list.firstNotNullOfOrNull { afterWake(it) }
+                if (hit == null) { restart(200); return }
+                if (hit.isBlank()) {
+                    enter(Mode.COMMAND)
+                    say("جی؟")
+                } else {
+                    execute(hit)
+                }
+            }
+            Mode.COMMAND -> {
+                enter(Mode.WAKE)
+                val c = afterWake(text)?.takeIf { it.isNotBlank() } ?: text
+                execute(c)
+            }
+            Mode.CONFIRM -> {
+                val low = text.lowercase(Locale.ROOT)
+                val p = pending
+                pending = null
+                enter(Mode.WAKE)
+                if (p != null && !isNo(low) && isYes(low)) {
+                    val m = try { p() } catch (e: Exception) { "یہ کارروائی نہیں ہو سکی۔" }
+                    say(m)
+                } else {
+                    say("ٹھیک ہے، منسوخ کر دیا۔")
+                }
+            }
+        }
+    }
+
+    private fun execute(cmd: String) {
+        val res = try {
+            router?.route(cmd) ?: CmdResult.None
+        } catch (e: Exception) {
+            CmdResult.Done("یہ کارروائی اس فون پر نہیں ہو سکی۔")
+        }
+        when (res) {
+            is CmdResult.Done -> say(res.message)
+            is CmdResult.Confirm -> {
+                pending = res.run
+                enter(Mode.CONFIRM)
+                say(res.question + " ہاں یا نہیں بولیں۔")
+            }
+            is CmdResult.None -> askBackend(cmd)
+        }
+    }
+
+    private fun say(text: String) {
+        busy = true
+        rec?.cancel()
+        val t = tts
+        if (!ttsReady || t == null) { busy = false; restart(300); return }
+        t.speak(text.replace(Regex("[*#`_>]"), "").take(1500), TextToSpeech.QUEUE_FLUSH, null, "s" + System.nanoTime())
+    }
+
+    private fun askBackend(text: String) {
+        busy = true
+        rec?.cancel()
+        thread {
+            val reply = try {
+                val body = JSONObject()
+                    .put("message", text)
+                    .put("language", "ur")
+                    .put("history", JSONArray(history.toString()))
+                val c = URL(MainActivity.BACKEND + "/api/chat").openConnection() as HttpURLConnection
+                c.requestMethod = "POST"
+                c.connectTimeout = 20000
+                c.readTimeout = 90000
+                c.doOutput = true
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                c.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+                val stream = if (c.responseCode in 200..299) c.inputStream else c.errorStream
+                val raw = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() } ?: ""
+                JSONObject(raw).optString("reply").ifBlank { "جواب نہیں ملا۔" }
+            } catch (e: Exception) {
+                "سرور سے رابطہ نہیں ہو سکا۔"
+            }
+            main.post {
+                history.put(JSONObject().put("role", "user").put("text", text))
+                history.put(JSONObject().put("role", "assistant").put("text", reply))
+                while (history.length() > 12) history.remove(0)
+                say(reply)
+            }
+        }
+    }
+}
