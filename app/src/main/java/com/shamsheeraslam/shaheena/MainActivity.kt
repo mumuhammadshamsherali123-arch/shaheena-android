@@ -7,7 +7,11 @@ import android.content.ActivityNotFoundException
 import android.content.res.ColorStateList
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -50,11 +54,19 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
     private var afterSpeech: (() -> Unit)? = null
     private var ttsReady = false
     private var greeted = false
+    private var wantHandsFree = false
+    private var askedNotif = false
+    private var askedOverlay = false
+    private var askedBattery = false
+
+    private val notifLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) { toggleHandsFree() }
 
     private val permLauncher =
         registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-            if (granted) startListening()
-            else say("مائیک کی اجازت کے بغیر میں سن نہیں سکتی۔")
+            if (granted) {
+                if (wantHandsFree) { wantHandsFree = false; toggleHandsFree() } else startListening()
+            } else say("مائیک کی اجازت کے بغیر میں سن نہیں سکتی۔")
         }
 
     private val fallbackLauncher =
@@ -73,6 +85,7 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         router = CommandRouter(this)
         tts = TextToSpeech(this, this)
         findViewById<View>(R.id.root).setOnClickListener { onTap() }
+        findViewById<View>(R.id.root).setOnLongClickListener { toggleHandsFree(); true }
         setState(St.IDLE)
     }
 
@@ -112,6 +125,62 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         recognizer?.destroy()
         tts.shutdown()
         super.onDestroy()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (ListenService.running) {
+            startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_PAUSE))
+        }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        if (ListenService.running) {
+            startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_RESUME))
+        }
+    }
+
+    // ---------- Hands-free ("Hey Shaheena") ----------
+    private fun toggleHandsFree() {
+        if (ListenService.running) {
+            startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_STOP))
+            say("ہینڈز فری بند کر دیا۔")
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            wantHandsFree = true
+            permLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        if (Build.VERSION.SDK_INT >= 33 && !askedNotif &&
+            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            askedNotif = true
+            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        if (!Settings.canDrawOverlays(this) && !askedOverlay) {
+            askedOverlay = true
+            say("اگلی اسکرین میں شاہینہ کو دوسری ایپس کے اوپر چلنے کی اجازت دیں، پھر واپس آ کر ایپ کو دیر تک دبائیں۔")
+            try {
+                startActivity(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")))
+            } catch (e: Exception) { /* ignore */ }
+            return
+        }
+        val pm = getSystemService(POWER_SERVICE) as PowerManager
+        if (!pm.isIgnoringBatteryOptimizations(packageName) && !askedBattery) {
+            askedBattery = true
+            try {
+                startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
+            } catch (e: Exception) { /* ignore */ }
+        }
+        ContextCompat.startForegroundService(this, Intent(this, ListenService::class.java))
+        startService(Intent(this, ListenService::class.java).setAction(ListenService.ACT_PAUSE))
+        say("ہینڈز فری چالو ہو گیا۔ ایپ سے باہر جا کر کہیں: ہے شاہینہ۔")
     }
 
     // ---------- UI state ----------
