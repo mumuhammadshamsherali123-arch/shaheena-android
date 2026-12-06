@@ -20,6 +20,7 @@ import android.speech.tts.UtteranceProgressListener
 import android.view.View
 import android.view.ViewOutlineProvider
 import android.view.animation.LinearInterpolator
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -162,6 +163,30 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         }
     }
 
+    private fun hasPorcupineAsset(): Boolean =
+        try { assets.open("hey_shaheena.ppn").close(); true } catch (e: Exception) { false }
+
+    private fun askKey(onDone: () -> Unit) {
+        val et = EditText(this)
+        et.hint = "Picovoice AccessKey"
+        et.setSingleLine()
+        AlertDialog.Builder(this)
+            .setTitle("Picovoice AccessKey")
+            .setView(et)
+            .setPositiveButton("محفوظ") { _, _ ->
+                val k = et.text.toString().trim()
+                val e = getSharedPreferences("shaheena", MODE_PRIVATE).edit()
+                if (k.isNotEmpty()) e.putString("pv_key", k) else e.putBoolean("pv_skip", true)
+                e.apply()
+                onDone()
+            }
+            .setNegativeButton("چھوڑیں") { _, _ ->
+                getSharedPreferences("shaheena", MODE_PRIVATE).edit().putBoolean("pv_skip", true).apply()
+                onDone()
+            }
+            .show()
+    }
+
     // ---------- Hands-free ("Hey Shaheena") ----------
     private fun toggleHandsFree() {
         if (ListenService.running) {
@@ -183,6 +208,11 @@ class MainActivity : AppCompatActivity(), TextToSpeech.OnInitListener {
         ) {
             askedNotif = true
             notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            return
+        }
+        val prefs = getSharedPreferences("shaheena", MODE_PRIVATE)
+        if (hasPorcupineAsset() && !prefs.contains("pv_key") && !prefs.getBoolean("pv_skip", false)) {
+            askKey { toggleHandsFree() }
             return
         }
         if (!Settings.canDrawOverlays(this) && !askedOverlay) {
